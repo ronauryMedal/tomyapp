@@ -1416,9 +1416,33 @@ class TransactionUtil extends Util
         $discount_amount = $this->num_f($transaction->discount_amount, $show_currency, $business_details);
         $output['line_discount_label'] = $invoice_layout->discount_label;
         $output['discount_label'] = $invoice_layout->discount_label;
-        $output['discount_label'] .= ($transaction->discount_type == 'percentage') ? ' <small>('.$this->num_f($transaction->discount_amount, false, $business_details).'%)</small> :' : '';
-
+        $output['discount_label'] .= ($transaction->discount_type == 'percentage') ? ' <small>(' . $this->num_f($transaction->discount_amount, false, $business_details) . '%)</small> :' : '';
         $output['discount'] = ($discount != 0) ? $this->num_f($discount, $show_currency, $business_details) : 0;
+
+        // NUEVO: Etiqueta y valor de descuento sobre subtotal sin impuesto
+        $tax = $transaction->tax;
+        $discount_percent_label = '';
+        $discount_amount_without_tax = 0;
+        $subtotal_without_tax = 0;
+        if (!empty($tax) && $transaction->tax_amount != 0) {
+            $subtotal_without_tax = $transaction->total_before_tax / (1 + ($tax->amount / 100));
+            if ($transaction->discount_type == 'percentage') {
+                $discount_amount_without_tax = ($transaction->discount_amount / 100) * $subtotal_without_tax;
+                $discount_percent_label = ' (' . $this->num_f($transaction->discount_amount, false, $business_details) . '%)';
+            } else {
+                $discount_amount_without_tax = $transaction->discount_amount;
+            }
+        } else {
+            $subtotal_without_tax = $transaction->total_before_tax;
+            if ($transaction->discount_type == 'percentage') {
+                $discount_amount_without_tax = ($transaction->discount_amount / 100) * $subtotal_without_tax;
+                $discount_percent_label = ' (' . $this->num_f($transaction->discount_amount, false, $business_details) . '%)';
+            } else {
+                $discount_amount_without_tax = $transaction->discount_amount;
+            }
+        }
+        $output['discount_label_custom'] = $invoice_layout->discount_label . $discount_percent_label . ':';
+        $output['discount_without_tax'] = $this->num_f($discount_amount_without_tax, $show_currency, $business_details);
 
         //reward points
         if ($business_details->enable_rp == 1 && ! empty($transaction->rp_redeemed)) {

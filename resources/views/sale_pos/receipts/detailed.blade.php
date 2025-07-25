@@ -692,6 +692,16 @@
                                     </tr>
                                 @endif
                                 <tr>
+                                    <th class="text-right">{!! $receipt_details->discount_label_custom ?? $receipt_details->discount_label !!}</th>
+                                    <td class="text-right">
+                                        @if(!empty($receipt_details->discount_without_tax))
+                                            (-) {{ $receipt_details->discount_without_tax }}
+                                        @else
+                                            (-) {{ $receipt_details->discount }}
+                                        @endif
+                                    </td>
+                                </tr>
+                                <tr>
                                     <th style="background-color: #357ca5 !important; color: white !important" class="font-23 padding-10">
                                         {!! $receipt_details->total_label !!}
                                     </th>
