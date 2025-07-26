@@ -1417,37 +1417,73 @@ class TransactionUtil extends Util
         $output['line_discount_label'] = $invoice_layout->discount_label;
         $output['discount_label'] = $invoice_layout->discount_label;
         $output['discount_label'] .= ($transaction->discount_type == 'percentage') ? ' <small>(' . $this->num_f($transaction->discount_amount, false, $business_details) . '%)</small> :' : '';
-        $output['discount'] = ($discount != 0) ? $this->num_f($discount, $show_currency, $business_details) : 0;
-
-        // NUEVO: Etiqueta y valor de descuento sobre subtotal sin impuesto
+        
+        // Calcular descuento sobre subtotal sin impuestos (SIEMPRE)
         $tax = $transaction->tax;
-        $discount_percent_label = '';
-        $discount_amount_without_tax = 0;
         $subtotal_without_tax = 0;
+        
         if (!empty($tax) && $transaction->tax_amount != 0) {
+            // Extraer subtotal sin impuestos del total_before_tax
             $subtotal_without_tax = $transaction->total_before_tax / (1 + ($tax->amount / 100));
-            if ($transaction->discount_type == 'percentage') {
-                $discount_amount_without_tax = ($transaction->discount_amount / 100) * $subtotal_without_tax;
-                $discount_percent_label = ' (' . $this->num_f($transaction->discount_amount, false, $business_details) . '%)';
-            } else {
-                $discount_amount_without_tax = $transaction->discount_amount;
-            }
         } else {
             $subtotal_without_tax = $transaction->total_before_tax;
-            if ($transaction->discount_type == 'percentage') {
-                $discount_amount_without_tax = ($transaction->discount_amount / 100) * $subtotal_without_tax;
-                $discount_percent_label = ' (' . $this->num_f($transaction->discount_amount, false, $business_details) . '%)';
-            } else {
-                $discount_amount_without_tax = $transaction->discount_amount;
-            }
         }
-        $output['discount_label_custom'] = $invoice_layout->discount_label . $discount_percent_label . ':';
-        $output['discount_without_tax'] = $this->num_f($discount_amount_without_tax, $show_currency, $business_details);
+        
+        // Calcular descuento sobre el subtotal sin impuestos
+        if ($transaction->discount_type == 'percentage') {
+            $discount = ($transaction->discount_amount / 100) * $subtotal_without_tax;
+        } else {
+            $discount = $transaction->discount_amount;
+        }
+        
+        $output['discount'] = ($discount != 0) ? $this->num_f($discount, $show_currency, $business_details) : 0;
 
-        //reward points
-        if ($business_details->enable_rp == 1 && ! empty($transaction->rp_redeemed)) {
-            $output['reward_point_label'] = $business_details->rp_name;
-            $output['reward_point_amount'] = $this->num_f($transaction->rp_redeemed_amount, $show_currency, $business_details);
+        // NUEVA VARIABLE: Descuento calculado sobre subtotal sin impuestos
+        $tax = $transaction->tax;
+        $subtotal_without_tax_for_discount = 0;
+        if (!empty($tax) && $transaction->tax_amount != 0) {
+            $subtotal_without_tax_for_discount = $transaction->total_before_tax / (1 + ($tax->amount / 100));
+        } else {
+            $subtotal_without_tax_for_discount = $transaction->total_before_tax;
+        }
+        
+        if ($transaction->discount_type == 'percentage') {
+            $discount_corrected = ($transaction->discount_amount / 100) * $subtotal_without_tax_for_discount;
+        } else {
+            $discount_corrected = $transaction->discount_amount;
+        }
+        $output['discount_corrected'] = ($discount_corrected != 0) ? $this->num_f($discount_corrected, $show_currency, $business_details) : 0;
+
+        // NUEVA VARIABLE: Total usando default_purchase_price con descuento e impuesto
+        $total_using_purchase_price = 0;
+        $discount_on_purchase_price = 0;
+        $tax_on_purchase_price = 0;
+        
+        if (in_array($transaction_type, ['sell', 'sales_order'])) {
+            // Usar la variable existente subtotal_exc_tax que ya tiene el subtotal sin impuestos
+            $total_using_purchase_price = $subtotal_exc_tax;
+            
+            // Aplicar descuento sobre el subtotal sin impuestos
+            if ($transaction->discount_type == 'percentage') {
+                $discount_on_purchase_price = ($transaction->discount_amount / 100) * $total_using_purchase_price;
+            } else {
+                $discount_on_purchase_price = $transaction->discount_amount;
+            }
+            
+            $total_after_discount = $total_using_purchase_price - $discount_on_purchase_price;
+            
+            // Calcular impuesto sobre el total ya descontado
+            if (!empty($tax) && $tax->amount > 0) {
+                $tax_on_purchase_price = ($tax->amount / 100) * $total_after_discount;
+            }
+            
+            $final_total_using_purchase_price = $total_after_discount + $tax_on_purchase_price;
+            
+            $output['total_using_purchase_price'] = $this->num_f($total_using_purchase_price, $show_currency, $business_details);
+            $output['discount_on_purchase_price'] = $this->num_f($discount_on_purchase_price, $show_currency, $business_details);
+            $output['total_after_discount_purchase_price'] = $this->num_f($total_after_discount, $show_currency, $business_details);
+            $output['tax_on_purchase_price'] = $this->num_f($tax_on_purchase_price, $show_currency, $business_details);
+            $output['final_total_using_purchase_price'] = $this->num_f($final_total_using_purchase_price, $show_currency, $business_details);
         }
 
         //Format tax
@@ -5175,7 +5211,6 @@ class TransactionUtil extends Util
 
     /**
      * Function to get ledger details
-     */
     public function getLedgerDetails($contact_id, $start, $end, $format = 'format_1', $location_id = null, $line_details = false)
     {
         $business_id = request()->session()->get('user.business_id');

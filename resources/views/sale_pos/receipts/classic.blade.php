@@ -530,7 +530,7 @@
 				@endif
 				<tr>
 					<th style="width:70%">
-						{!! $receipt_details->subtotal_label !!}
+						{!! $receipt_details->subtotal_label !!}+"esto es el subtotal "
 					</th>
 					<td class="text-right">
 						{{$receipt_details->subtotal_exc_tax}}
@@ -672,12 +672,52 @@
 					</th>
 					<td class="text-right">
 						{{$receipt_details->total}}
-						@if(!empty($receipt_details->total_in_words))
-							<br>
-							<small>({{$receipt_details->total_in_words}})</small>
-						@endif
 					</td>
 				</tr>
+
+				@if(!empty($receipt_details->total_using_purchase_price))
+				<!-- Cálculo alternativo usando default_purchase_price -->
+				<tr>
+					<th>
+						<strong>Subtotal (Precio Compra):</strong>
+					</th>
+					<td class="text-right">
+						{{$receipt_details->total_using_purchase_price}}
+					</td>
+				</tr>
+				<tr>
+					<th>
+						<strong>Descuento (Precio Compra):</strong>
+					</th>
+					<td class="text-right">
+						(-) {{$receipt_details->discount_on_purchase_price}}
+					</td>
+				</tr>
+				<tr>
+					<th>
+						<strong>Subtotal Descontado:</strong>
+					</th>
+					<td class="text-right">
+						{{$receipt_details->total_after_discount_purchase_price}}
+					</td>
+				</tr>
+				<tr>
+					<th>
+						<strong>ITBIS (Precio Compra):</strong>
+					</th>
+					<td class="text-right">
+						(+) {{$receipt_details->tax_on_purchase_price}}
+					</td>
+				</tr>
+				<tr>
+					<th>
+						<strong>Total (Precio Compra):</strong>
+					</th>
+					<td class="text-right">
+						<strong>{{$receipt_details->final_total_using_purchase_price}}</strong>
+					</td>
+				</tr>
+				@endif
 			</tbody>
 		</table>
 	</div>
