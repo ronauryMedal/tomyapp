@@ -618,6 +618,18 @@
 						{{$receipt_details->subtotal_exc_tax}}
 					</td>
 				</tr>
+				
+				<!-- ITBIS por Producto (basado en subtotal_exc_tax) -->
+				@if(!empty($receipt_details->total_tax_by_product))
+					<tr>
+						<th>
+							<strong>ITBIS por Producto (Subtotal Ex Tax):</strong>
+						</th>
+						<td class="text-right">
+							(+) {{$receipt_details->total_tax_by_product}}
+						</td>
+					</tr>
+				@endif
 
 
 
@@ -635,7 +647,20 @@
 					<td class="text-right">{{$receipt_details->subtotal_after_discount}}</td>
 				</tr>
 				@endif
-				@if(!empty($receipt_details->taxes))
+				
+				<!-- Aplicar impuestos calculados correctamente -->
+				@if(!empty($receipt_details->debug_subtotal_calculation['tax_breakdown']))
+					@foreach($receipt_details->debug_subtotal_calculation['tax_breakdown'] as $breakdown)
+					<tr>
+						<td>{{ $breakdown['tax_name'] }} ({{ $breakdown['tax_rate'] }}%)</td>
+						<td class="text-right">(+) {{number_format($breakdown['tax_amount'], 2)}}</td>
+					</tr>
+					@endforeach
+					<tr>
+						<th>Total impuestos</th>
+						<td class="text-right">(+) {{number_format($receipt_details->debug_subtotal_calculation['total_tax_calculated'], 2)}}</td>
+					</tr>
+				@elseif(!empty($receipt_details->taxes))
 					@foreach($receipt_details->taxes as $key => $value)
 					<tr>
 						<td>{{ $key }}</td>
@@ -725,3 +750,27 @@
 		</tr>
 	</tbody>
 </table>
+
+<!-- Debug Info (temporal) -->
+@if(!empty($receipt_details->debug_subtotal_calculation))
+	<div class="row">
+		<div class="col-xs-12">
+			<br>
+			<h4>DEBUG CÁLCULO CON SUBTOTAL_EXC_TAX (400.00):</h4>
+			<p><strong>Subtotal sin impuestos (base):</strong> {{$receipt_details->debug_subtotal_calculation['subtotal_exc_tax']}}</p>
+			<p><strong>Total impuestos calculados:</strong> {{$receipt_details->debug_subtotal_calculation['total_tax_calculated']}}</p>
+			
+			@if(!empty($receipt_details->debug_subtotal_calculation['tax_breakdown']))
+				<h5>Desglose de impuestos:</h5>
+				@foreach($receipt_details->debug_subtotal_calculation['tax_breakdown'] as $breakdown)
+					<p>
+						{{$breakdown['tax_name']}} ({{$breakdown['tax_rate']}}%): 
+						Base = {{$breakdown['base_amount']}} | 
+						Base con descuento = {{$breakdown['discounted_base'] ?? 'N/A'}} | 
+						Impuesto = {{$breakdown['tax_amount']}}
+					</p>
+				@endforeach
+			@endif
+		</div>
+	</div>
+@endif

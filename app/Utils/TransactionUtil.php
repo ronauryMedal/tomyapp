@@ -1392,14 +1392,14 @@ class TransactionUtil extends Util
         $output['subtotal'] = ($transaction->total_before_tax != 0) ? $this->num_f($transaction->total_before_tax, $show_currency, $business_details) : 0;
         $output['subtotal_unformatted'] = ($transaction->total_before_tax != 0) ? $transaction->total_before_tax : 0;
         
-        // Subtotal after discount
+        // Subtotal after discount - USAR subtotal_exc_tax (400.00) como base
         $discount = isset($discount) ? $discount : 0;
         if ($transaction->discount_type == 'percentage') {
-            $discount = ($transaction->discount_amount / 100) * $transaction->total_before_tax;
+            $discount = ($transaction->discount_amount / 100) * $subtotal_exc_tax; // Usar subtotal_exc_tax en lugar de total_before_tax
         } else {
             $discount = $transaction->discount_amount;
         }
-        $subtotal_after_discount = $transaction->total_before_tax - $discount;
+        $subtotal_after_discount = $subtotal_exc_tax - $discount; // Usar subtotal_exc_tax como base
         $output['subtotal_after_discount'] = $this->num_f($subtotal_after_discount, $show_currency, $business_details);
 
         //round off
@@ -1412,47 +1412,22 @@ class TransactionUtil extends Util
         $taxed_subtotal = $output['subtotal_unformatted'] - $total_exempt;
         $output['taxed_subtotal'] = $this->num_f($taxed_subtotal, $show_currency, $business_details);
 
-        //Discount
-        $discount_amount = $this->num_f($transaction->discount_amount, $show_currency, $business_details);
+        //Discount - USAR subtotal_exc_tax (400.00) como base para el descuento
         $output['line_discount_label'] = $invoice_layout->discount_label;
         $output['discount_label'] = $invoice_layout->discount_label;
         $output['discount_label'] .= ($transaction->discount_type == 'percentage') ? ' <small>(' . $this->num_f($transaction->discount_amount, false, $business_details) . '%)</small> :' : '';
         
-        // Calcular descuento sobre subtotal sin impuestos (SIEMPRE)
-        $tax = $transaction->tax;
-        $subtotal_without_tax = 0;
-        
-        if (!empty($tax) && $transaction->tax_amount != 0) {
-            // Extraer subtotal sin impuestos del total_before_tax
-            $subtotal_without_tax = $transaction->total_before_tax / (1 + ($tax->amount / 100));
-        } else {
-            $subtotal_without_tax = $transaction->total_before_tax;
-        }
-        
-        // Calcular descuento sobre el subtotal sin impuestos
+        // Calcular descuento sobre subtotal_exc_tax (400.00)
+        $discount_calculated = 0;
         if ($transaction->discount_type == 'percentage') {
-            $discount = ($transaction->discount_amount / 100) * $subtotal_without_tax;
+            $discount_calculated = ($transaction->discount_amount / 100) * $subtotal_exc_tax; // Usar subtotal_exc_tax
         } else {
-            $discount = $transaction->discount_amount;
+            $discount_calculated = $transaction->discount_amount;
         }
         
-        $output['discount'] = ($discount != 0) ? $this->num_f($discount, $show_currency, $business_details) : 0;
+        $output['discount'] = ($discount_calculated != 0) ? $this->num_f($discount_calculated, $show_currency, $business_details) : 0;
 
-        // NUEVA VARIABLE: Descuento calculado sobre subtotal sin impuestos
-        $tax = $transaction->tax;
-        $subtotal_without_tax_for_discount = 0;
-        if (!empty($tax) && $transaction->tax_amount != 0) {
-            $subtotal_without_tax_for_discount = $transaction->total_before_tax / (1 + ($tax->amount / 100));
-        } else {
-            $subtotal_without_tax_for_discount = $transaction->total_before_tax;
-        }
-        
-        if ($transaction->discount_type == 'percentage') {
-            $discount_corrected = ($transaction->discount_amount / 100) * $subtotal_without_tax_for_discount;
-        } else {
-            $discount_corrected = $transaction->discount_amount;
-        }
-        $output['discount_corrected'] = ($discount_corrected != 0) ? $this->num_f($discount_corrected, $show_currency, $business_details) : 0;
+
 
         // NUEVA VARIABLE: Total usando default_purchase_price con descuento e impuesto
         $total_using_purchase_price = 0;
@@ -1522,13 +1497,13 @@ class TransactionUtil extends Util
             $output['taxes'][trans('lang_v1.total_tax')] = $this->num_f($total_tax, $show_currency, $business_details);
         }
 
-        // Calcular impuesto total por producto basado en subtotal_exc_tax
+        // Calcular impuesto total por producto basado en subtotal_exc_tax (400.00)
         $total_tax_by_product = 0;
         $tax_breakdown = [];
         
         if (in_array($transaction_type, ['sell', 'sales_order'])) {
-            // Obtener el subtotal sin impuestos
-            $subtotal_exc_tax_value = $subtotal_exc_tax; // Usar la variable ya calculada
+            // Usar subtotal_exc_tax (400.00) como base para todos los cálculos
+            $base_for_tax_calculation = $subtotal_exc_tax; // Esta es la variable que contiene 400.00
             
             // Agrupar productos por tasa de impuesto
             $tax_groups = [];
@@ -1548,15 +1523,23 @@ class TransactionUtil extends Util
                 }
             }
             
-            // Calcular impuestos por grupo
+            // Calcular impuestos por grupo usando la base correcta
             foreach ($tax_groups as $tax_rate => $group) {
-                $tax_amount = ($tax_rate / 100) * $group['total_amount'];
+                // Aplicar factor de descuento si existe
+                $discount_factor = 1;
+                if (isset($subtotal_after_discount) && $base_for_tax_calculation > 0) {
+                    $discount_factor = $subtotal_after_discount / $base_for_tax_calculation;
+                }
+                
+                $discounted_base = $group['total_amount'] * $discount_factor;
+                $tax_amount = ($tax_rate / 100) * $discounted_base;
                 $total_tax_by_product += $tax_amount;
                 
                 $tax_breakdown[] = [
                     'tax_name' => $group['tax_name'],
                     'tax_rate' => $tax_rate,
                     'base_amount' => $group['total_amount'],
+                    'discounted_base' => $discounted_base,
                     'tax_amount' => $tax_amount
                 ];
             }
@@ -2460,7 +2443,7 @@ class TransactionUtil extends Util
                 'quantity_uf' => $line->quantity_returned,
                 'unit_price_uf' => $line->unit_price,
                  'line_discount_amount_uf' => $line->line_discount_amount,
-                  'line_discount_type_uf' => $line->line_discount_type,
+                 'line_discount_type_uf' => $line->line_discount_type,
             ];
             $line_array['line_discount'] = 0;
 
