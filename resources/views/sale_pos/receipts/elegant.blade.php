@@ -609,10 +609,10 @@
 						</td>
 					</tr>
 				@endif
-
+//qui esta el subtotal de doned se van hacer los calculos de los impuestos
 				<tr>
 					<th style="width:70%">
-						{!! $receipt_details->subtotal_label !!}+"esto es el subtotal "
+						{!! $receipt_details->subtotal_label !!} 
 					</th>
 					<td class="text-right">
 						{{$receipt_details->subtotal_exc_tax}}
@@ -620,7 +620,7 @@
 				</tr>
 				
 				<!-- ITBIS por Producto (basado en subtotal_exc_tax) -->
-				@if(!empty($receipt_details->total_tax_by_product))
+				{{-- @if(!empty($receipt_details->total_tax_by_product))
 					<tr>
 						<th>
 							<strong>ITBIS por Producto (Subtotal Ex Tax):</strong>
@@ -629,19 +629,30 @@
 							(+) {{$receipt_details->total_tax_by_product}}
 						</td>
 					</tr>
-				@endif
+				@endif --}}
 
 
 
-				<tr>
+				{{-- <tr>
 					<td>Subtotal</td>
 					<td class="text-right">{{$receipt_details->subtotal_before_discount ?? $receipt_details->subtotal}}</td>
-				</tr>
+				</tr> --}}
 				@if(!empty($receipt_details->discount))
+
 				<tr>
+					<th class="text-left  ">{!! $receipt_details->discount_label_custom ?? $receipt_details->discount_label !!}</th>
+					<td class="text-right">
+						@if(!empty($receipt_details->discount_without_tax))
+							(-) {{ $receipt_details->discount_without_tax }}
+						@else
+							(-) {{ $receipt_details->discount }}
+						@endif
+					</td>
+				</tr>
+				{{-- <tr>
 					<td>Discount ({{ $receipt_details->discount_percentage ?? 'Discount' }})</td>
 					<td class="text-right">(-) {{$receipt_details->discount}}</td>
-				</tr>
+				</tr> --}}
 				<tr>
 					<td>Subtotal after discount</td>
 					<td class="text-right">{{$receipt_details->subtotal_after_discount}}</td>
@@ -672,8 +683,9 @@
 					<td>Tax {{ $receipt_details->tax_percent ?? '' }}</td>
 					<td class="text-right">(+) {{$receipt_details->tax}}</td>
 				</tr>
+				//qui fue donde hice algunas cosas
 				@endif
-				<tr>
+				{{-- <tr>
 					<th class="text-right">{!! $receipt_details->discount_label_custom ?? $receipt_details->discount_label !!}</th>
 					<td class="text-right">
 						@if(!empty($receipt_details->discount_without_tax))
@@ -682,7 +694,7 @@
 							(-) {{ $receipt_details->discount }}
 						@endif
 					</td>
-				</tr>
+				</tr> --}}
 				<tr>
 					<th style="background-color: #357ca5 !important; color: white !important" class="font-23 padding-10">{!! $receipt_details->total_label !!}</th>
 					<td class="text-right font-23 padding-10" style="background-color: #357ca5 !important; color: white !important">{{$receipt_details->total}}</td>
@@ -702,7 +714,23 @@
 <div class="border-bottom col-md-12">
     @if(empty($receipt_details->hide_price) && !empty($receipt_details->tax_summary_label) )
         <!-- tax -->
-        @if(!empty($receipt_details->taxes))
+        @if(!empty($receipt_details->debug_subtotal_calculation['tax_breakdown']))
+        	<table class="table table-slim table-bordered">
+        		<tr>
+        			<th colspan="2" class="text-center">{{$receipt_details->tax_summary_label}}</th>
+        		</tr>
+        		@foreach($receipt_details->debug_subtotal_calculation['tax_breakdown'] as $breakdown)
+        			<tr>
+        				<td class="text-center"><b>{{$breakdown['tax_name']}} ({{$breakdown['tax_rate']}}%)</b></td>
+        				<td class="text-center">{{number_format($breakdown['tax_amount'], 2)}}</td>
+        			</tr>
+        		@endforeach
+        		<tr>
+        			<td class="text-center"><b>Total impuestos</b></td>
+        			<td class="text-center">{{number_format($receipt_details->debug_subtotal_calculation['total_tax_calculated'], 2)}}</td>
+        		</tr>
+        	</table>
+        @elseif(!empty($receipt_details->taxes))
         	<table class="table table-slim table-bordered">
         		<tr>
         			<th colspan="2" class="text-center">{{$receipt_details->tax_summary_label}}</th>
@@ -752,7 +780,7 @@
 </table>
 
 <!-- Debug Info (temporal) -->
-@if(!empty($receipt_details->debug_subtotal_calculation))
+{{-- @if(!empty($receipt_details->debug_subtotal_calculation))
 	<div class="row">
 		<div class="col-xs-12">
 			<br>
@@ -773,4 +801,4 @@
 			@endif
 		</div>
 	</div>
-@endif
+@endif --}}
