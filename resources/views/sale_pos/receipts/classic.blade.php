@@ -577,7 +577,16 @@
 						</th>
 
 						<td class="text-right">
-							(-) {{$receipt_details->discount}}
+							(-) {{$receipt_details->discount_on_purchase_price}}
+						</td>
+					</tr>
+
+					<tr>
+						<th>
+							<strong>Subtotal Descontado:</strong>
+						</th>
+						<td class="text-right">
+							{{$receipt_details->total_after_discount_purchase_price}}
 						</td>
 					</tr>
 				@endif
@@ -639,6 +648,40 @@
 			  </td>
 					</tr>
 			@endif
+
+				<!-- Impuesto Total por Producto -->
+				@if(!empty($receipt_details->total_tax_by_product))
+					<tr>
+						<th>
+							<strong>ITBIS por Producto:</strong>
+						</th>
+						<td class="text-right">
+							(+) {{$receipt_details->total_tax_by_product}}
+						</td>
+					</tr>
+				@endif
+
+				<!-- Debug Info (temporal) -->
+				@if(!empty($receipt_details->debug_tax_info))
+					<tr>
+						<th colspan="2">
+							<strong>DEBUG INFO:</strong>
+						</th>
+					</tr>
+					@foreach($receipt_details->debug_tax_info as $debug)
+						<tr>
+							<td colspan="2">
+								Producto ID: {{$debug['product_id']}} | 
+								Tax ID: {{$debug['tax_id']}} | 
+								Precio: {{$debug['unit_price']}} | 
+								Precio+Tax: {{$debug['unit_price_inc_tax']}} | 
+								Cantidad: {{$debug['quantity']}} | 
+								Tax Rate: {{$debug['tax_rate'] ?? 'N/A'}} | 
+								Calculated Tax: {{$debug['calculated_tax'] ?? 'N/A'}}
+							</td>
+						</tr>
+					@endforeach
+				@endif
 				
 
 
@@ -649,7 +692,7 @@
 							{!! $receipt_details->tax_label !!}
 						</th>
 						<td class="text-right">
-							(+) {{$receipt_details->tax}}
+							(+) {{$receipt_details->total_using_purchase_price}}
 						</td>
 					</tr>
 				@endif

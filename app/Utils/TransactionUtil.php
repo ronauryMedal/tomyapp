@@ -1472,9 +1472,33 @@ class TransactionUtil extends Util
             
             $total_after_discount = $total_using_purchase_price - $discount_on_purchase_price;
             
-            // Calcular impuesto sobre el total ya descontado
-            if (!empty($tax) && $tax->amount > 0) {
-                $tax_on_purchase_price = ($tax->amount / 100) * $total_after_discount;
+            // Calcular impuesto directamente sobre el total_after_discount usando el impuesto promedio
+            $tax_on_purchase_price = 0;
+            $total_tax_rate = 0;
+            $products_with_tax = 0;
+            
+            // Calcular el impuesto promedio de todos los productos
+            foreach ($transaction->sell_lines as $sell_line) {
+                if (!empty($sell_line->tax_id)) {
+                    $line_tax_rate = $sell_line->line_tax()->amount ?? 0;
+                    $total_tax_rate += $line_tax_rate;
+                    $products_with_tax++;
+                }
+            }
+            
+            // Si hay productos con impuesto, calcular el impuesto promedio
+            if ($products_with_tax > 0) {
+                $average_tax_rate = $total_tax_rate / $products_with_tax;
+                $tax_on_purchase_price = ($average_tax_rate / 100) * $total_after_discount;
+            }
+            
+            // Debug: Asegurar que el impuesto no sea 0
+            if ($tax_on_purchase_price == 0 && $total_after_discount > 0) {
+                // Si no hay impuesto calculado pero hay subtotal, usar la tasa de impuesto por defecto del negocio
+                $default_tax_rate = $business_details->tax_calculation_amount ?? 0;
+                if ($default_tax_rate > 0) {
+                    $tax_on_purchase_price = ($default_tax_rate / 100) * $total_after_discount;
+                }
             }
             
             $final_total_using_purchase_price = $total_after_discount + $tax_on_purchase_price;
@@ -1496,6 +1520,100 @@ class TransactionUtil extends Util
             }
 
             $output['taxes'][trans('lang_v1.total_tax')] = $this->num_f($total_tax, $show_currency, $business_details);
+        }
+
+        // Calcular impuesto total por producto basado en subtotal_exc_tax
+        $total_tax_by_product = 0;
+        $tax_breakdown = [];
+        
+        if (in_array($transaction_type, ['sell', 'sales_order'])) {
+            // Obtener el subtotal sin impuestos
+            $subtotal_exc_tax_value = $subtotal_exc_tax; // Usar la variable ya calculada
+            
+            // Agrupar productos por tasa de impuesto
+            $tax_groups = [];
+            foreach ($output['lines'] as $line) {
+                if (!empty($line['tax_id']) && !empty($line['tax_percent'])) {
+                    $tax_rate = $line['tax_percent'];
+                    $line_total_exc_tax = $line['line_total_exc_tax_uf'];
+                    
+                    if (!isset($tax_groups[$tax_rate])) {
+                        $tax_groups[$tax_rate] = [
+                            'total_amount' => 0,
+                            'tax_name' => $line['tax_name'],
+                            'tax_rate' => $tax_rate
+                        ];
+                    }
+                    $tax_groups[$tax_rate]['total_amount'] += $line_total_exc_tax;
+                }
+            }
+            
+            // Calcular impuestos por grupo
+            foreach ($tax_groups as $tax_rate => $group) {
+                $tax_amount = ($tax_rate / 100) * $group['total_amount'];
+                $total_tax_by_product += $tax_amount;
+                
+                $tax_breakdown[] = [
+                    'tax_name' => $group['tax_name'],
+                    'tax_rate' => $tax_rate,
+                    'base_amount' => $group['total_amount'],
+                    'tax_amount' => $tax_amount
+                ];
+            }
+            
+            // Si no hay impuestos calculados por grupo, usar el método anterior como fallback
+            if ($total_tax_by_product == 0) {
+                foreach ($output['lines'] as $line) {
+                    if (isset($line['tax_amount_per_product_uf']) && $line['tax_amount_per_product_uf'] > 0) {
+                        $total_tax_by_product += $line['tax_amount_per_product_uf'];
+                    }
+                }
+            }
+        }
+        
+        $output['total_tax_by_product'] = $this->num_f($total_tax_by_product, $show_currency, $business_details);
+        $output['tax_breakdown_by_subtotal'] = $tax_breakdown;
+        
+        // Debug: Agregar información de depuración
+        $output['debug_tax_info'] = [];
+        $output['debug_subtotal_calculation'] = [
+            'subtotal_exc_tax' => $subtotal_exc_tax,
+            'tax_groups' => $tax_groups ?? [],
+            'tax_breakdown' => $tax_breakdown ?? [],
+            'total_tax_calculated' => $total_tax_by_product
+        ];
+        
+        if (in_array($transaction_type, ['sell', 'sales_order'])) {
+            $lines = $transaction->sell_lines()->whereNull('parent_sell_line_id')->get();
+            foreach ($lines as $line) {
+                $debug_info = [
+                    'product_id' => $line->product_id,
+                    'tax_id' => $line->tax_id,
+                    'unit_price' => $line->unit_price,
+                    'unit_price_inc_tax' => $line->unit_price_inc_tax,
+                    'quantity' => $line->quantity,
+                    'item_tax' => $line->item_tax
+                ];
+                
+                if (!empty($line->tax_id)) {
+                    $tax_details = TaxRate::find($line->tax_id);
+                    if ($tax_details) {
+                        $debug_info['tax_rate'] = $tax_details->amount;
+                        $debug_info['tax_name'] = $tax_details->name;
+                        
+                        // Calcular impuesto usando la función robusta
+                        $tax_calculation = $this->calculateRobustProductTax(
+                            $line->unit_price,
+                            $line->unit_price_inc_tax,
+                            $tax_details->amount,
+                            $line->quantity
+                        );
+                        $debug_info['calculated_tax'] = $tax_calculation['total_tax'];
+                    }
+                }
+                
+                $output['debug_tax_info'][] = $debug_info;
+            }
         }
 
         //Order Tax
@@ -2060,7 +2178,7 @@ class TransactionUtil extends Util
         $is_product_expiry_enabled = $business_details->enable_product_expiry;
 
         $output_lines = [];
-        //$output_taxes = ['taxes' => []];
+        $output_taxes = ['taxes' => []];
         $product_custom_fields_settings = ! empty($il->product_custom_fields) ? $il->product_custom_fields : [];
 
         $is_warranty_enabled = ! empty($business_details->common_settings['enable_product_warranty']) ? true : false;
@@ -2082,6 +2200,24 @@ class TransactionUtil extends Util
             }
             $base_unit_price = $line->unit_price_inc_tax / $base_unit_multiplier;
 
+            // Calcular impuesto por producto automáticamente
+            $calculated_tax_amount = 0;
+            $calculated_tax_percent = 0;
+            
+            if (!empty($tax_details)) {
+                $calculated_tax_percent = $tax_details->amount;
+                
+                // Usar la función robusta para calcular el impuesto
+                $tax_calculation = $this->calculateRobustProductTax(
+                    $line->unit_price,
+                    $line->unit_price_inc_tax,
+                    $calculated_tax_percent,
+                    $line->quantity
+                );
+                
+                $calculated_tax_amount = $tax_calculation['unit_tax'];
+            }
+
             $show_product_description = $il->common_settings['show_product_description'] ?? null;
             $line_array = [
                 //Field for 1st column
@@ -2099,11 +2235,13 @@ class TransactionUtil extends Util
                 'orig_quantity' => $this->num_f($line->orig_quantity, false, $business_details, true),
                 'unit_price' => $this->num_f($line->unit_price, false, $business_details),
                 'unit_price_uf' => $line->unit_price,
-                'tax' => $this->num_f($line->item_tax, false, $business_details),
+                'tax' => $this->num_f($calculated_tax_amount, false, $business_details),
                 'tax_id' => $line->tax_id,
-                'tax_unformatted' => $line->item_tax,
+                'tax_unformatted' => $calculated_tax_amount,
                 'tax_name' => ! empty($tax_details) ? $tax_details->name : null,
-                'tax_percent' => ! empty($tax_details) ? $tax_details->amount : null,
+                'tax_percent' => $calculated_tax_percent,
+                'tax_amount_per_product' => $this->num_f($calculated_tax_amount * $line->quantity, false, $business_details),
+                'tax_amount_per_product_uf' => $calculated_tax_amount * $line->quantity,
 
                 //Field for 3rd column
                 'unit_price_inc_tax' => $this->num_f($line->unit_price_inc_tax, false, $business_details),
@@ -2146,7 +2284,7 @@ class TransactionUtil extends Util
             //Group product taxes by name.
             if (! empty($tax_details)) {
                 if ($tax_details->is_tax_group) {
-                    $group_tax_details = $this->groupTaxDetails($tax_details, $line->quantity * $line->item_tax);
+                    $group_tax_details = $this->groupTaxDetails($tax_details, $line->quantity * $calculated_tax_amount);
 
                     $line_array['group_tax_details'] = $group_tax_details;
 
@@ -2161,7 +2299,7 @@ class TransactionUtil extends Util
                     if (! isset($output_taxes['taxes'][$tax_name])) {
                         $output_taxes['taxes'][$tax_name] = 0;
                     }
-                    $output_taxes['taxes'][$tax_name] += ($line->quantity * $line->item_tax);
+                    $output_taxes['taxes'][$tax_name] += ($line->quantity * $calculated_tax_amount);
                 }
             }
 
@@ -2264,7 +2402,7 @@ class TransactionUtil extends Util
             $output_lines[] = $line_array;
         }
 
-        return ['lines' => $output_lines];
+        return ['lines' => $output_lines, 'taxes' => $output_taxes['taxes']];
     }
 
     /**
@@ -2282,23 +2420,6 @@ class TransactionUtil extends Util
         foreach ($lines as $line) {
             //Group product taxes by name.
             $tax_details = TaxRate::find($line->tax_id);
-            // if (!empty($tax_details)) {
-            //     if ($tax_details->is_tax_group) {
-            //         $group_tax_details = $this->groupTaxDetails($tax_details, $line->quantity_returned * $line->item_tax);
-            //         foreach ($group_tax_details as $key => $value) {
-            //             if (!isset($output_taxes['taxes'][$key])) {
-            //                 $output_taxes['taxes'][$key] = 0;
-            //             }
-            //             $output_taxes['taxes'][$key] += $value;
-            //         }
-            //     } else {
-            //         $tax_name = $tax_details->name;
-            //         if (!isset($output_taxes['taxes'][$tax_name])) {
-            //             $output_taxes['taxes'][$tax_name] = 0;
-            //         }
-            //         $output_taxes['taxes'][$tax_name] += ($line->quantity_returned * $line->item_tax);
-            //     }
-            // }
 
             $product = $line->product;
             $variation = $line->variations;
@@ -2339,7 +2460,7 @@ class TransactionUtil extends Util
                 'quantity_uf' => $line->quantity_returned,
                 'unit_price_uf' => $line->unit_price,
                  'line_discount_amount_uf' => $line->line_discount_amount,
-                 'line_discount_type_uf' => $line->line_discount_type,
+                  'line_discount_type_uf' => $line->line_discount_type,
             ];
             $line_array['line_discount'] = 0;
 
@@ -2349,21 +2470,7 @@ class TransactionUtil extends Util
                     $group_tax_details = $this->groupTaxDetails($tax_details, $line->quantity * $line->item_tax);
 
                     $line_array['group_tax_details'] = $group_tax_details;
-
-                    // foreach ($group_tax_details as $key => $value) {
-                    //     if (!isset($output_taxes['taxes'][$key])) {
-                    //         $output_taxes['taxes'][$key] = 0;
-                    //     }
-                    //     $output_taxes['taxes'][$key] += $value;
-                    // }
                 }
-                // else {
-                //     $tax_name = $tax_details->name;
-                //     if (!isset($output_taxes['taxes'][$tax_name])) {
-                //         $output_taxes['taxes'][$tax_name] = 0;
-                //     }
-                //     $output_taxes['taxes'][$tax_name] += ($line->quantity * $line->item_tax);
-                // }
             }
 
             if ($il->show_brand == 1) {
@@ -2378,15 +2485,6 @@ class TransactionUtil extends Util
             if ($il->show_sale_description == 1) {
                 $line_array['sell_line_note'] = ! empty($line->sell_line_note) ? $line->sell_line_note : '';
             }
-            // if ($is_lot_number_enabled == 1 && $il->show_lot == 1) {
-            //     $line_array['lot_number'] = !empty($line->lot_details->lot_number) ? $line->lot_details->lot_number : null;
-            //     $line_array['lot_number_label'] = __('lang_v1.lot');
-            // }
-
-            // if ($is_product_expiry_enabled == 1 && $il->show_expiry == 1) {
-            //     $line_array['product_expiry'] = !empty($line->lot_details->exp_date) ? $this->format_date($line->lot_details->exp_date) : null;
-            //     $line_array['product_expiry_label'] = __('lang_v1.expiry');
-            // }
 
             $output_lines[] = $line_array;
         }
@@ -5211,151 +5309,6 @@ class TransactionUtil extends Util
 
     /**
      * Function to get ledger details
-    public function getLedgerDetails($contact_id, $start, $end, $format = 'format_1', $location_id = null, $line_details = false)
-    {
-        $business_id = request()->session()->get('user.business_id');
-        //Get sum of totals before start date
-        $previous_transaction_sums = $this->__transactionQuery($contact_id, $start, null, $location_id)
-                ->select(
-                    DB::raw("SUM(IF(type = 'purchase', final_total, 0)) as total_purchase"),
-                    DB::raw("SUM(IF(type = 'sell' AND status = 'final', final_total, 0)) as total_invoice"),
-                    DB::raw("SUM(IF(type = 'sell_return', final_total, 0)) as total_sell_return"),
-                    DB::raw("SUM(IF(type = 'purchase_return', final_total, 0)) as total_purchase_return"),
-                    DB::raw("SUM(IF(type = 'opening_balance', final_total, 0)) as total_opening_balance"),
-                    DB::raw("SUM(IF(type = 'ledger_discount', final_total, 0)) as total_ledger_discount")
-                )->first();
-
-        //Get payment totals before start date
-        $prev_payments = $this->__paymentQuery($contact_id, $start, null, $location_id)
-                            ->select('transaction_payments.*', 'bl.name as location_name', 't.type as transaction_type', 'is_advance')
-                                    ->get();
-
-        $prev_total_invoice_paid = $prev_payments->where('transaction_type', 'sell')->where('is_return', 0)->sum('amount');
-        $prev_total_ob_paid = $prev_payments->where('transaction_type', 'opening_balance')->where('is_return', 0)->sum('amount');
-        $prev_total_sell_change_return = $prev_payments->where('transaction_type', 'sell')->where('is_return', 1)->sum('amount');
-        $prev_total_sell_change_return = ! empty($prev_total_sell_change_return) ? $prev_total_sell_change_return : 0;
-        $prev_total_invoice_paid -= $prev_total_sell_change_return;
-        $prev_total_purchase_paid = $prev_payments->where('transaction_type', 'purchase')->where('is_return', 0)->sum('amount');
-        $prev_total_sell_return_paid = $prev_payments->where('transaction_type', 'sell_return')->sum('amount');
-        $prev_total_purchase_return_paid = $prev_payments->where('transaction_type', 'purchase_return')->sum('amount');
-        //$prev_total_advance_payment = $prev_payments->where('is_advance', 1)->sum('amount');
-        $prev_total_advance_payment = $this->__paymentQuery($contact_id, $start, null, $location_id)
-                                        ->select('bl.name as location_name',
-                                                't.type as transaction_type',
-                                                'is_advance',
-                                                'transaction_payments.id',
-                                                DB::raw('(transaction_payments.amount - COALESCE((SELECT SUM(amount) from transaction_payments as TP where TP.parent_id = transaction_payments.id), 0)) as amount')
-                                        )
-                                        ->where('is_advance', 1)
-                                        ->get()
-                                        ->sum('amount');
-
-        $total_prev_paid = $prev_total_invoice_paid + $prev_total_purchase_paid - $prev_total_sell_return_paid - $prev_total_purchase_return_paid + $prev_total_ob_paid + $prev_total_advance_payment;
-
-        $total_prev_invoice = $previous_transaction_sums->total_purchase + $previous_transaction_sums->total_invoice - $previous_transaction_sums->total_sell_return - $previous_transaction_sums->total_purchase_return + $previous_transaction_sums->total_opening_balance - $previous_transaction_sums->total_ledger_discount;
-        //$total_prev_paid = $prev_payments_sum->total_paid;
-        $beginning_balance = $total_prev_invoice - $total_prev_paid;
-
-        $contact = Contact::find($contact_id);
-
-        $with = ['location'];
-        if ($line_details) {
-            $with = ['location', 'sell_lines', 'sell_lines.sub_unit', 'sell_lines.product',
-                'sell_lines.variations', 'sell_lines.product.unit', 'sell_lines.variations.product_variation',
-                'sell_lines.line_tax', 'purchase_lines', 'purchase_lines.product', 'purchase_lines.variations',
-                'purchase_lines.variations.product_variation', 'purchase_lines.line_tax',
-                'purchase_lines.product.unit', 'purchase_lines.product.unit.sub_units', ];
-        }
-        //Get transaction totals between dates
-        $transaction_query = $this->__transactionQuery($contact_id, $start, $end, $location_id)
-                            ->with(['location'])
-                            ->select('transactions.*');
-
-        if ($format == 'format_2') {
-            $transaction_query->leftjoin('transaction_payments as tp', 'tp.transaction_id', '=', 'transactions.id')
-                            ->addSelect(DB::raw('COALESCE(SUM(tp.amount), 0) as total_paid'))
-                            ->groupBy('transactions.id');
-        }
-
-        $transactions = $transaction_query->get();
-        $transaction_types = Transaction::transactionTypes();
-        $ledger = [];
-
-        $opening_balance = 0;
-        $opening_balance_paid = 0;
-        $ledger_discount = 0;
-
-        foreach ($transactions as $transaction) {
-            if ($transaction->type == 'opening_balance') {
-                //Skip opening balance, it will be added in the end
-                $opening_balance += $transaction->final_total;
-
-                continue;
-            }
-
-            if ($transaction->type == 'ledger_discount') {
-                $ledger_discount += $transaction->final_total;
-            }
-
-            $temp_array = [
-                'date' => $transaction->transaction_date,
-                'ref_no' => in_array($transaction->type, ['sell', 'sell_return']) ? $transaction->invoice_no : $transaction->ref_no,
-                'type' => $transaction_types[$transaction->type],
-                'location' => $transaction->location->name ?? '',
-                'payment_status' => ! in_array($transaction->type, ['ledger_discount']) ? __('lang_v1.'.$transaction->payment_status) : '',
-                'total' => '',
-                'payment_method' => '',
-                'debit' => in_array($transaction->type, ['sell', 'purchase_return']) || ($transaction->sub_type == 'purchase_discount') ? $transaction->final_total : '',
-                'credit' => in_array($transaction->type, ['purchase', 'sell_return']) || ($transaction->sub_type == 'sell_discount') ? $transaction->final_total : '',
-                'others' => $transaction->additional_notes,
-                'transaction_id' => $transaction->id,
-                'transaction_type' => $transaction->type,
-            ];
-
-            if ($format == 'format_2') {
-                $temp_array['final_total'] = $transaction->final_total;
-                $temp_array['total_due'] = $transaction->final_total - $transaction->total_paid;
-                $temp_array['due_date'] = $transaction->due_date;
-                $temp_array['payment_status'] = $transaction->payment_status;
-            }
-
-            if ($format == 'format_3') {
-                foreach ($transaction->sell_lines as $key => $value) {
-                    if (! empty($value->sub_unit_id)) {
-                        $formated_sell_line = $this->recalculateSellLineTotals($business_id, $value);
-                        $transaction->sell_lines[$key] = $formated_sell_line;
-                    }
-                }
-                $productUtil = new \App\Utils\ProductUtil();
-                foreach ($transaction->purchase_lines as $key => $value) {
-                    if (! empty($value->sub_unit_id)) {
-                        $formated_purchase_line = $productUtil->changePurchaseLineUnit($value, $business_id);
-                        $transaction->purchase_lines[$key] = $formated_purchase_line;
-                    }
-                }
-
-                $temp_array['sell_lines'] = $transaction->sell_lines;
-                $temp_array['purchase_lines'] = $transaction->purchase_lines;
-            }
-
-            $ledger[] = $temp_array;
-        }
-
-        $invoice_sum = $transactions->where('type', 'sell')->sum('final_total');
-        $purchase_sum = $transactions->where('type', 'purchase')->sum('final_total');
-        $sell_return_sum = $transactions->where('type', 'sell_return')->sum('final_total');
-        $purchase_return_sum = $transactions->where('type', 'purchase_return')->sum('final_total');
-
-        //Get payment totals between dates
-        if ($format == 'format_1' || $format == 'format_3') {
-            $payments = $this->__paymentQuery($contact_id, $start, $end, $location_id)
-                            ->select('transaction_payments.*', 'bl.name as location_name', 't.type as transaction_type', 't.ref_no', 't.invoice_no')
-                            ->get();
-        } else {
-            $payments = [];
-        }
-
-        $paymentTypes = $this->payment_types(null, true, $business_id);
 
         $total_reverse_payment = 0;
 
@@ -6479,83 +6432,89 @@ class TransactionUtil extends Util
     }
 
     /**
-     * Return the registerReport .
+     * Calcula el impuesto por producto basándose en la tasa de impuesto configurada
      *
-     * @return array
+     * @param float $unit_price Precio unitario sin impuestos
+     * @param float $tax_rate Tasa de impuesto en porcentaje
+     * @param int $quantity Cantidad del producto
+     * @return array Array con el impuesto unitario y total
      */
-    public function registerReport($business_id, $permitted_locations, $start_date = null, $end_date = null, $user_id = null)
+    public function calculateProductTax($unit_price, $tax_rate, $quantity = 1)
     {
-        $registers = CashRegister::leftjoin(
-            'cash_register_transactions as ct',
-            'ct.cash_register_id',
-            '=',
-            'cash_registers.id'
-        )->join(
-            'users as u',
-            'u.id',
-            '=',
-            'cash_registers.user_id'
-            )
-            ->leftJoin(
-                'business_locations as bl',
-                'bl.id',
-                '=',
-                'cash_registers.location_id'
-            )
-            ->where('cash_registers.business_id', $business_id)
-            ->select(
-                'cash_registers.*',
-                DB::raw(
-                    "CONCAT(COALESCE(surname, ''), ' ', COALESCE(first_name, ''), ' ', COALESCE(last_name, ''), '<br>', COALESCE(u.email, '')) as user_name"
-                ),
-                'bl.name as location_name',
-                DB::raw("SUM(IF(pay_method='cash', IF(transaction_type='sell', amount, 0), 0)) as total_cash_payment"),
-                DB::raw("SUM(IF(pay_method='cheque', IF(transaction_type='sell', amount, 0), 0)) as total_cheque_payment"),
-                DB::raw("SUM(IF(pay_method='card', IF(transaction_type='sell', amount, 0), 0)) as total_card_payment"),
-                DB::raw("SUM(IF(pay_method='bank_transfer', IF(transaction_type='sell', amount, 0), 0)) as total_bank_transfer_payment"),
-                DB::raw("SUM(IF(pay_method='other', IF(transaction_type='sell', amount, 0), 0)) as total_other_payment"),
-                DB::raw("SUM(IF(pay_method='advance', IF(transaction_type='sell', amount, 0), 0)) as total_advance_payment"),
-                DB::raw("SUM(IF(pay_method='custom_pay_1', IF(transaction_type='sell', amount, 0), 0)) as total_custom_pay_1"),
-                DB::raw("SUM(IF(pay_method='custom_pay_2', IF(transaction_type='sell', amount, 0), 0)) as total_custom_pay_2"),
-                DB::raw("SUM(IF(pay_method='custom_pay_3', IF(transaction_type='sell', amount, 0), 0)) as total_custom_pay_3"),
-                DB::raw("SUM(IF(pay_method='custom_pay_4', IF(transaction_type='sell', amount, 0), 0)) as total_custom_pay_4"),
-                DB::raw("SUM(IF(pay_method='custom_pay_5', IF(transaction_type='sell', amount, 0), 0)) as total_custom_pay_5"),
-                DB::raw("SUM(IF(pay_method='custom_pay_6', IF(transaction_type='sell', amount, 0), 0)) as total_custom_pay_6"),
-                DB::raw("SUM(IF(pay_method='custom_pay_7', IF(transaction_type='sell', amount, 0), 0)) as total_custom_pay_7")
-            )->groupBy('cash_registers.id');
-
-        if(!empty($permitted_locations)){
-            if ($permitted_locations != 'all') {
-                $registers->whereIn('cash_registers.location_id', $permitted_locations);
-            }
-        }
-
-        if (! empty(request()->input('user_id'))) {
-            $registers->where('cash_registers.user_id', request()->input('user_id'));
-        }
-        if (! empty(request()->input('status'))) {
-            $registers->where('cash_registers.status', request()->input('status'));
-        }
-        if (! empty($start_date) && ! empty($end_date)) {
-            $registers->whereDate('cash_registers.created_at', '>=', $start_date)
-                    ->whereDate('cash_registers.created_at', '<=', $end_date);
-        }
-
-        return $registers;
+        $unit_tax = ($tax_rate / 100) * $unit_price;
+        $total_tax = $unit_tax * $quantity;
+        
+        return [
+            'unit_tax' => $unit_tax,
+            'total_tax' => $total_tax,
+            'tax_rate' => $tax_rate
+        ];
     }
 
-    public function get_sell_line_discount_amount($line_discount_type, $line_discount_amount, $unit_price_before_discount)
+    /**
+     * Calcula el impuesto total de todos los productos en una transacción
+     *
+     * @param array $sell_lines Líneas de venta de la transacción
+     * @return float Impuesto total calculado
+     */
+    public function calculateTotalProductTax($sell_lines)
     {
-        $discount_amount = 0;
-
-        if (!empty($line_discount_type) && !empty($line_discount_amount)) {
-            if ($line_discount_type === 'fixed') {
-                $discount_amount = $line_discount_amount;
-            } elseif ($line_discount_type === 'percentage') {
-                $discount_amount = ($unit_price_before_discount * $line_discount_amount) / 100;
+        $total_tax = 0;
+        
+        foreach ($sell_lines as $line) {
+            if (!empty($line->tax_id)) {
+                $tax_details = \App\Models\TaxRate::find($line->tax_id);
+                if ($tax_details) {
+                    $tax_calculation = $this->calculateProductTax(
+                        $line->unit_price,
+                        $tax_details->amount,
+                        $line->quantity
+                    );
+                    $total_tax += $tax_calculation['total_tax'];
+                }
             }
         }
+        
+        return $total_tax;
+    }
 
-        return $discount_amount;
+    /**
+     * Calcula el impuesto de un producto de manera robusta, manejando diferentes escenarios
+     *
+     * @param float $unit_price Precio unitario
+     * @param float $unit_price_inc_tax Precio unitario con impuesto
+     * @param float $tax_rate Tasa de impuesto
+     * @param int $quantity Cantidad
+     * @return array Array con el impuesto unitario y total
+     */
+    public function calculateRobustProductTax($unit_price, $unit_price_inc_tax, $tax_rate, $quantity = 1)
+    {
+        $unit_tax = 0;
+        
+        if ($tax_rate > 0) {
+            // Si el precio con impuesto es mayor que el precio base, calcular sobre el precio base
+            if ($unit_price_inc_tax > $unit_price) {
+                $unit_tax = ($tax_rate / 100) * $unit_price;
+            } else {
+                // Si son iguales o el precio base es mayor, extraer el impuesto del precio con impuesto
+                $base_price = $unit_price_inc_tax / (1 + ($tax_rate / 100));
+                $unit_tax = $unit_price_inc_tax - $base_price;
+            }
+            
+            // Verificación adicional: si el impuesto es 0 pero debería tener valor
+            if ($unit_tax <= 0 && $tax_rate > 0) {
+                $unit_tax = ($tax_rate / 100) * $unit_price_inc_tax;
+            }
+        }
+        
+        $total_tax = $unit_tax * $quantity;
+        
+        return [
+            'unit_tax' => $unit_tax,
+            'total_tax' => $total_tax,
+            'tax_rate' => $tax_rate,
+            'base_price' => $unit_price,
+            'price_with_tax' => $unit_price_inc_tax
+        ];
     }
 }

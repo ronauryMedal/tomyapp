@@ -609,6 +609,18 @@
 						</td>
 					</tr>
 				@endif
+
+				<tr>
+					<th style="width:70%">
+						{!! $receipt_details->subtotal_label !!}+"esto es el subtotal "
+					</th>
+					<td class="text-right">
+						{{$receipt_details->subtotal_exc_tax}}
+					</td>
+				</tr>
+
+
+
 				<tr>
 					<td>Subtotal</td>
 					<td class="text-right">{{$receipt_details->subtotal_before_discount ?? $receipt_details->subtotal}}</td>
